@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>ラースタ</title>
+<link rel="preconnect" href="https://script.google.com">
+<link rel="preconnect" href="https://api.line.me">
 <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <style>
   :root { --bg:#edf1f4; --card:#fff; --ink:#1b2733; --sub:#5a6876; --line:#dbe2e8; --done:#0a7554; --done-bg:#dcf1e8; --warn:#9a4d00; --warn-bg:#fdebd3; --track:#e3e8ed; }
@@ -13,6 +15,7 @@
   main { max-width:480px; margin:0 auto; padding:20px 16px 40px; }
   .brand { display:flex; align-items:center; gap:10px; margin-bottom:14px; font-size:18px; font-weight:700; }
   .brand img { flex:none; width:52px; height:52px; border-radius:50%; }
+  .brand #status { margin-left:auto; flex:none; max-width:45%; font-size:12px; font-weight:400; color:var(--sub); text-align:right; }
   .brand span { min-width:0; overflow-wrap:anywhere; }
   header { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:12px; }
   header b { font-size:20px; }
@@ -99,8 +102,11 @@ function chips(day, today) {
   return [day.ord === today ? el('span', 'chip', '今日') : null, day.cheat ? el('span', 'chip cheat', 'チートデイ') : null];
 }
 // 開いたときに中身を作る折りたたみ
-function fold(cls, name, count, build, open) {
+let view = 0, openKeys = null;   // 見ているタブ／開いている年・月・日（null＝最初の状態）
+function fold(key, cls, name, count, build, open) {
+  if (openKeys) open = openKeys.includes(key);
   const box = el('div', 'in'), n = el('details', cls, el('summary', '', el('span', 'name', ...name), count), box);
+  n.dataset.key = key;
   let built = false;
   const fill = () => { if (!built) { built = true; box.append(...build()); } };
   n.addEventListener('toggle', () => { if (n.open) fill(); });
@@ -123,19 +129,20 @@ function allView(d) {
   const ty = Math.floor(d.today / 10000), tm = Math.floor(d.today / 100) % 100;
   // 今日の年・月に予定が無いとき（開始前など）は、最初の年・月を開いておく
   const has = d.days.some(x => x.y === ty && x.m === tm), oy = has ? ty : d.days[0].y, om = has ? tm : d.days[0].m;
-  return el('div', '', ...groupBy(d.days, 'y').map(([y, ys]) => fold('year', [y + '年'], countOf(ys, d.today), () =>
-    groupBy(ys, 'm').map(([m, ms]) => fold('month', [m + '月'], countOf(ms, d.today), () =>
-      ms.map(day => fold('day', [day.d + '日（' + day.dow + '）', ...chips(day, d.today)], countOf([day], d.today), () => [taskList(day)], day.ord === d.today)),
+  return el('div', '', ...groupBy(d.days, 'y').map(([y, ys]) => fold('y' + y, 'year', [y + '年'], countOf(ys, d.today), () =>
+    groupBy(ys, 'm').map(([m, ms]) => fold('m' + y + '-' + m, 'month', [m + '月'], countOf(ms, d.today), () =>
+      ms.map(day => fold('d' + day.ord, 'day', [day.d + '日（' + day.dow + '）', ...chips(day, d.today)], countOf([day], d.today), () => [taskList(day)], day.ord === d.today)),
     y === oy && m === om)), y === oy)));
 }
 
 function render(d) {
   const app = document.getElementById('app');
   app.replaceChildren();
-  const logo = el('img');
+  const status = el('span'), logo = el('img');
+  status.id = 'status';
   logo.src = LOGO;
   logo.alt = 'ラースタ';
-  app.append(el('div', 'brand', logo, d.name ? el('span', '', d.name) : null));
+  app.append(el('div', 'brand', logo, d.name ? el('span', '', d.name) : null, status));
   if (d.error) { app.append(el('div', 'card', el('h2', '', 'ページを表示できません'), el('p', '', d.error))); return; }
   // 確認テスト・1on1・読み込み中
   if (d.title) {
@@ -156,7 +163,7 @@ function render(d) {
   const views = [['今週のタスク', weekView(d)], ['日ごとのタスク', allView(d)]];
   const tabs = el('div', 'tabs');
   tabs.setAttribute('role', 'tablist');
-  const show = n => views.forEach((v, i) => { v[1].hidden = i !== n; tabs.children[i].setAttribute('aria-selected', i === n); });
+  const show = n => { view = n; views.forEach((v, i) => { v[1].hidden = i !== n; tabs.children[i].setAttribute('aria-selected', i === n); }); };
   views.forEach((v, i) => {
     const b = el('button', '', v[0]);
     b.type = 'button';
@@ -166,7 +173,7 @@ function render(d) {
     tabs.append(b);
   });
   app.append(tabs, views[0][1], views[1][1]);
-  show(0);
+  show(view);
   app.append(el('footer', '', el('p', '', '報告はLINEで送ってください。振替分は、元の日のタスクとして数えています。'), el('p', '', d.updated + ' 時点')));
 }
 // メニューのリンクの ?p=… で、どのページかを決める
@@ -175,16 +182,36 @@ function pageName() {
   const p = (state && new URLSearchParams(state.replace(/^[^?]*\?/, '')).get('p')) || q.get('p');
   return ['test', 'meet'].includes(p) ? p : 'progress';
 }
+// 前回の内容をこのスマホに残しておき、次に開いたときに先に出す（進捗確認だけ）
+const SAVE_KEY = 'rasta_progress';
+function loadSaved() { try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { return null; } }
+function save(d) { try { d ? localStorage.setItem(SAVE_KEY, JSON.stringify(d)) : localStorage.removeItem(SAVE_KEY); } catch (e) { /* 保存できなくても表示はできる */ } }
+function setStatus(text) { const s = document.getElementById('status'); if (s) s.textContent = text; }
+
+// 最新の内容に差し替える（見ているタブ・開いている日・スクロール位置はそのまま）
+function refresh(d) {
+  const y = window.scrollY;
+  openKeys = [...document.querySelectorAll('details[open]')].map(n => n.dataset.key);
+  render(d);
+  openKeys = null;
+  window.scrollTo(0, y);
+}
 async function start() {
-  render({ title: '読み込み中…' });
+  const page = pageName(), saved = page === 'progress' ? loadSaved() : null;
+  if (saved) { render(saved); setStatus('更新中…'); } else render({ title: '読み込み中…' });
   try {
     await liff.init({ liffId: LIFF_ID });
     if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
-    const res = await fetch(GAS_URL, { method: 'POST', body: JSON.stringify({ action: 'liff', page: pageName(), accessToken: liff.getAccessToken() }) });
-    render(await res.json());
+    const res = await fetch(GAS_URL, { method: 'POST', body: JSON.stringify({ action: 'liff', page: page, accessToken: liff.getAccessToken() }) });
+    const d = await res.json();
+    if (d.retry && saved) { setStatus('更新できませんでした（前回の内容）'); return; }   // 一時的な失敗なら前回の内容を残す
+    if (page === 'progress') save(d.error ? null : d);
+    // 日付が変わったときは、今日の日が開くように最初の状態で出し直す
+    if (saved && !d.error && saved.today === d.today) refresh(d); else render(d);
   } catch (err) {
     console.error(err);
-    render({ error: '読み込めませんでした。電波の良いところで、公式LINEのメニューから開き直してください。' });
+    if (saved) setStatus('更新できませんでした（前回の内容）');
+    else render({ error: '読み込めませんでした。電波の良いところで、公式LINEのメニューから開き直してください。' });
   }
 }
 start();
